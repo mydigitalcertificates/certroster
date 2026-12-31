@@ -6,10 +6,31 @@ It connects, reads the certificate and disconnects. It never logs in, changes no
 
 ## Run it
 
-Needs Python 3.10 or later.
+Needs Python 3.10 or later. **New to Python? Follow the [step-by-step instructions](https://mydigitalcertificates.com/how-to-run-certscan)** for Windows, Mac and Linux.
+
+Windows, in PowerShell:
 
 ```
-pip install cryptography certifi
+mkdir "$HOME\certscan" -Force
+cd "$HOME\certscan"
+Invoke-WebRequest "https://github.com/mydigitalcertificates/certscan/releases/latest/download/certscan.py" -OutFile certscan.py -UseBasicParsing
+py -m pip install cryptography certifi
+py certscan.py
+```
+
+Mac or Linux:
+
+```
+mkdir -p ~/certscan && cd ~/certscan
+curl -fsSLO https://github.com/mydigitalcertificates/certscan/releases/latest/download/certscan.py
+python3 -m venv env
+./env/bin/pip install cryptography certifi
+./env/bin/python certscan.py
+```
+
+With no address, it suggests the 254 addresses around your computer and asks you to confirm. Or name what to scan:
+
+```
 python certscan.py 192.168.1.0/24
 python certscan.py 10.0.0.0/24 www.example.com mail.example.com:993
 python certscan.py --file targets.txt --ports 443,8443,3389
@@ -41,6 +62,10 @@ Compare the SHA-256 of your copy with the one on the [release page](../../releas
 Windows: `Get-FileHash certscan.py -Algorithm SHA256`. Mac: `shasum -a 256 certscan.py`. Linux: `sha256sum certscan.py`.
 
 A daily job here compares the copy on mydigitalcertificates.com with the release.
+
+## If security software blocks it
+
+EDR tools may stop this script or raise an alert. That is reasonable: a new Python script that connects to thousands of ports looks like an attacker mapping a network. Do not turn the protection off or work around it. Tell your security team first, and ask for an exception limited to one computer, this script and a set time. Do not ask for a general exception for Python. [More detail, and a note you can send them](https://mydigitalcertificates.com/how-to-run-certscan#blocked).
 
 ## Limits
 
