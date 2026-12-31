@@ -14,8 +14,9 @@ Windows, in PowerShell:
 mkdir "$HOME\certscan" -Force
 cd "$HOME\certscan"
 Invoke-WebRequest "https://github.com/mydigitalcertificates/certscan/releases/latest/download/certscan.py" -OutFile certscan.py -UseBasicParsing
-py -m pip install cryptography certifi
-py certscan.py
+py -m venv env
+.\env\Scripts\python -m pip install cryptography certifi
+.\env\Scripts\python certscan.py
 ```
 
 Mac or Linux:

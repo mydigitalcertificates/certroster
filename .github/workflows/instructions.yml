@@ -11,9 +11,10 @@ jobs:
           mkdir "$HOME\certscan" -Force
           cd "$HOME\certscan"
           Invoke-WebRequest "https://mydigitalcertificates.com/certscan.py" -OutFile certscan.py -UseBasicParsing
-          py -m pip install cryptography certifi
+          py -m venv env
+          .\env\Scripts\python -m pip install cryptography certifi
           Get-FileHash certscan.py -Algorithm SHA256
-          py certscan.py www.example.com
+          .\env\Scripts\python certscan.py www.example.com
           if (!(Test-Path certificates.html)) { exit 1 }
           Invoke-WebRequest "https://github.com/mydigitalcertificates/certscan/releases/latest/download/certscan.py" -OutFile github.py -UseBasicParsing
           if ((Get-FileHash github.py).Hash -ne (Get-FileHash certscan.py).Hash) { exit 1 }
