@@ -38,3 +38,13 @@ jobs:
             curl -fsSL -o github.tmp "https://github.com/mydigitalcertificates/certroster/releases/latest/download/$f"
             cmp github.tmp "$f"
           done
+  signed-record:
+    runs-on: ubuntu-latest
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          curl -fsSO https://mydigitalcertificates.com/certroster.py -O https://mydigitalcertificates.com/requirements.txt
+          gh attestation verify certroster.py --repo mydigitalcertificates/certroster
+          gh attestation verify requirements.txt --repo mydigitalcertificates/certroster
+          echo "# changed" >> certroster.py
+          if gh attestation verify certroster.py --repo mydigitalcertificates/certroster; then echo "a changed file was accepted"; exit 1; fi
