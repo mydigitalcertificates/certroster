@@ -20,3 +20,7 @@ Versions up to 1.2 were called certscan. Other projects use that name too, and t
 - `requirements.txt` lists each package with its fingerprint. pip refuses a package that does not match.
 - The tests must pass before a release is made, and the build steps are pinned to exact commits.
 - A job here compares the website's copy with the release every hour. The website makes its own comparison every day.
+
+## What code scanners say about it
+
+Security scanners flag two lines that allow old TLS versions. That is deliberate. CertRoster has to talk to old printers and consoles to report that they are out of date. It never sends passwords or data over those connections.

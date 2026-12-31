@@ -12,7 +12,7 @@ jobs:
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           mkdir released website
-          gh release download --repo "$GITHUB_REPOSITORY" --dir released
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern '*' --dir released
           (cd released && sha256sum --check SHA256SUMS)
           for f in certroster.py requirements.txt; do
             curl -fsS --retry 3 --retry-delay 20 -A "certroster-integrity-monitor" "https://mydigitalcertificates.com/$f" -o "website/$f"
