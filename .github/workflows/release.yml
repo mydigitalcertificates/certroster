@@ -1,0 +1,25 @@
+# Publishes a release when certscan.py has a new VERSION and the tests pass. A published release is never replaced.
+name: Release
+on:
+  workflow_run: { workflows: [Test], types: [completed], branches: [main] }
+permissions: { contents: read }
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.event.workflow_run.head_sha }}" }
+      - env: { GH_TOKEN: "${{ github.token }}", COMMIT: "${{ github.event.workflow_run.head_sha }}" }
+        run: |
+          VERSION=$(sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p' certscan.py)
+          test -n "$VERSION"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release download "v$VERSION" --pattern certscan.py --output released.py
+            cmp released.py certscan.py || { echo "certscan.py changed without a new VERSION"; exit 1; }
+            echo "v$VERSION is already released"; exit 0
+          fi
+          sha256sum certscan.py > certscan.py.sha256
+          printf 'SHA-256 of `certscan.py`:\n\n```\n%s\n```\n\nCheck your copy before you run it. The README shows how.\n' "$(cut -d' ' -f1 certscan.py.sha256)" > notes.md
+          gh release create "v$VERSION" certscan.py certscan.py.sha256 --target "$COMMIT" --title "certscan $VERSION" --notes-file notes.md
