@@ -1,0 +1,5 @@
+# Suggests updates to the pinned build steps and packages. Each one waits two weeks and needs a person to accept it.
+version: 2
+updates:
+  - { package-ecosystem: github-actions, directory: "/", schedule: { interval: monthly }, cooldown: { default-days: 14 } }
+  - { package-ecosystem: pip, directory: "/", schedule: { interval: monthly }, cooldown: { default-days: 14 } }

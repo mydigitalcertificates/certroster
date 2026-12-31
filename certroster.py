@@ -1,14 +1,13 @@
-#!/usr/bin/env python3
 """
-certscan - find every TLS certificate on a network and report who issued it,
+CertRoster - find every TLS certificate on a network and report who issued it,
 how long it lasts, when it expires, what algorithm it uses, and whether it is
 ready for post-quantum cryptography.
 
-    pip install cryptography certifi
-    python certscan.py 192.168.1.0/24
-    python certscan.py 10.0.0.0/24 www.example.com mail.example.com:993
-    python certscan.py --file targets.txt --ports 443,8443,3389
-    python certscan.py --folder /etc/ssl          (certificate files on this computer)
+    pip install -r requirements.txt
+    python certroster.py 192.168.1.0/24
+    python certroster.py 10.0.0.0/24 www.example.com mail.example.com:993
+    python certroster.py --file targets.txt --ports 443,8443,3389
+    python certroster.py --folder /etc/ssl          (certificate files on this computer)
 
 It writes certificates.html, certificates.csv and certificates.json. Load the
 .json file at mydigitalcertificates.com for a risk score and an Excel workbook.
@@ -21,6 +20,7 @@ import argparse
 import concurrent.futures as cf
 import csv
 import datetime as dt
+import hashlib
 import html
 import ipaddress
 import json
@@ -31,6 +31,8 @@ import ssl
 import struct
 import sys
 import warnings
+import webbrowser
+from pathlib import Path
 
 try:
     import certifi
@@ -40,16 +42,27 @@ try:
     from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
     from cryptography.x509.oid import ExtendedKeyUsageOID, ExtensionOID, NameOID
 except ImportError:
-    sys.exit("Two packages are needed first. Run:\n    pip install cryptography certifi")
+    sys.exit("Two packages are missing from this copy of Python. Run:\n"
+             f'    "{sys.executable}" -m pip install cryptography certifi\n'
+             "Did you set up the env folder? Then start it with that copy of Python instead. See\n"
+             "    https://mydigitalcertificates.com/how-to-run-certroster")
 
 warnings.filterwarnings("ignore")  # old devices trigger many library warnings
 
-VERSION = "1.2"
+VERSION = "1.3"
 REPORT_SITE = "https://mydigitalcertificates.com"
 CERT_FILES = (".pem", ".crt", ".cer", ".der", ".p7b", ".p7c")
 UTC = dt.timezone.utc
 DEFAULT_PORTS = "443,8443,4443,9443,10443,636,993,995,465,587,25,3389,5986,8006,5001"
 MAX_ADDRESSES = 65536
+
+# Certificates these makers build into their products. Owners usually cannot change them,
+# so they are reported apart from certificates someone here manages. The website uses the same list.
+DEVICE_MAKERS = (
+    r"ubiquiti|ubnt|unifi|hewlett.?packard|\bhpe?\b|control4|\btesla\b|enphase|\benvoy-\d|sony|google (inc|llc)|\bcast\b|"
+    r"\bdell\b|idrac|supermicro|lenovo|canon|epson|brother|xerox|ricoh|lexmark|kyocera|konica|synology|qnap|"
+    r"philips|signify|samsung|\blg\b|\broku\b|sonos|axis communications|hikvision|dahua|\bapc\b|schneider electric|\beaton\b|"
+    r"netgear|tp-?link|mikrotik|linksys|d-link|\basus")
 
 # Maximum lifetime of a publicly trusted TLS certificate, by issue date
 # (CA/Browser Forum ballot SC-081v3).
@@ -107,7 +120,7 @@ def starttls(sock, port):
     """Ask plain-text services to switch to TLS before the handshake."""
     if port in (25, 587):
         read_reply(sock)
-        sock.sendall(b"EHLO certscan.local\r\n")
+        sock.sendall(b"EHLO certroster.local\r\n")
         if b"STARTTLS" not in read_reply(sock).upper():
             raise ConnectionError("no STARTTLS offered")
         sock.sendall(b"STARTTLS\r\n")
@@ -377,6 +390,68 @@ def is_p256(cert):
     return describe_key(cert)[0] == "ECDSA P-256"
 
 
+def der_part(data, pos):
+    """Return (start of contents, end) of the DER element at pos."""
+    size, start = data[pos + 1], pos + 2
+    if size & 0x80:
+        count = size & 0x7F
+        size, start = int.from_bytes(data[start:start + count], "big"), start + count
+    if start + size > len(data):
+        raise ValueError("certificate is cut short")
+    return start, start + size
+
+
+def der_wrap(tag, body):
+    size = len(body)
+    length = bytes([size]) if size < 128 else bytes([0x80 | (size.bit_length() + 7) // 8]) + size.to_bytes((size.bit_length() + 7) // 8, "big")
+    return bytes([tag]) + length + body
+
+
+def tidy(der):
+    """Rewrite the two signature labels of a certificate that a strict reader refuses.
+
+    Some devices add stray bytes there. Everything else is kept, so the names,
+    dates and key are the real ones. The signature itself can no longer be checked.
+    """
+    def label(start, end):
+        oid = der[start:der_part(der, start)[1]]
+        return der_wrap(0x30, oid + (b"\x05\x00" if oid[2:].startswith(bytes.fromhex("2a864886f70d0101")) else b""))
+
+    outer, _ = der_part(der, 0)
+    tbs, tbs_end = der_part(der, outer)
+    pos = tbs
+    if der[pos] == 0xA0:                 # version
+        pos = der_part(der, pos)[1]
+    pos = der_part(der, pos)[1]          # serial number
+    inside, inside_end = der_part(der, pos)
+    after, after_end = der_part(der, tbs_end)
+    body = der_wrap(0x30, der[tbs:pos] + label(inside, inside_end) + der[inside_end:tbs_end])
+    return der_wrap(0x30, body + label(after, after_end) + der[after_end:])
+
+
+def read_cert(der):
+    """Return (certificate, True if it had to be tidied before it could be read)."""
+    try:
+        return x509.load_der_x509_certificate(der), False
+    except ValueError as problem:
+        try:
+            return x509.load_der_x509_certificate(tidy(der)), True
+        except (ValueError, IndexError):
+            raise problem from None
+
+
+def device_maker(cert, category, port):
+    """Name the maker of a certificate that came built into a device, or ''."""
+    if category == "Public CA":
+        return ""
+    names = [attr(n, oid) for n in (cert.issuer, cert.subject) for oid in (NameOID.ORGANIZATION_NAME, NameOID.COMMON_NAME)]
+    if any(re.search(DEVICE_MAKERS, n, re.I) for n in names):
+        return next(n for n in names if n)
+    lifetime = (cert.not_valid_after_utc - cert.not_valid_before_utc).days
+    # Windows makes its own Remote Desktop certificate every six months.
+    return "Windows Remote Desktop" if category == "Self-signed" and port == 3389 and 180 <= lifetime <= 186 else ""
+
+
 def classify(certs, roots, known=None):
     """Walk the chain. Returns (category, CA certificates used, chain note)."""
     leaf, sent, known = certs[0], certs[1:], known or {}
@@ -488,7 +563,7 @@ def host_matches(host, names):
 
 def analyse(host, port, ders, tls_version, cipher, pq_kex, roots, now=None, old_tls="Not tested", stored=False, known=None):
     now = now or dt.datetime.now(UTC)
-    leaf = x509.load_der_x509_certificate(ders[0])
+    leaf, odd = read_cert(ders[0])
     certs = [leaf]
     for der in ders[1:]:
         try:
@@ -496,6 +571,10 @@ def analyse(host, port, ders, tls_version, cipher, pq_kex, roots, now=None, old_
         except ValueError:
             pass
     category, ca_path, note = classify(certs, roots, known)
+    if odd and leaf.issuer == leaf.subject:
+        category, note = "Self-signed", ""
+    maker = "" if stored else device_maker(leaf, category, port)
+    endless = leaf.not_valid_after_utc.year == 9999  # the standard's way to say "no expiry date"
     ca_pq, ca_pq_reason, root, root_pq = ca_readiness(leaf, ca_path, category)
     start, end = leaf.not_valid_before_utc, leaf.not_valid_after_utc
     lifetime = round((end - start).total_seconds() / 86400)
@@ -521,7 +600,7 @@ def analyse(host, port, ders, tls_version, cipher, pq_kex, roots, now=None, old_
         issues.append(("high", "p256_ca", "Issued under a P-256 CA key: browsers plan to stop trusting it on 15 Mar 2027"))
     if family == "RSA" and bits < 2048 or family == "DSA":
         issues.append(("high", "weak_key", f"Weak key ({key_label})"))
-    elif family == "EC" and bits < 384:
+    elif family == "EC" and bits < 384 and not maker:
         issues.append(("medium", "small_curve", f"{key_label} key: NIST ends approval for new use after 31 Dec 2027"))
     if re.search(r"sha1|md5|md2", sig_label, re.I):
         issues.append(("high", "old_signature", f"Outdated signature ({sig_label})"))
@@ -531,13 +610,17 @@ def analyse(host, port, ders, tls_version, cipher, pq_kex, roots, now=None, old_
         issues.append(("medium", "old_tls_ok", f"Still accepts {old_tls}"))
     if not stored and not is_ip(host) and not host_matches(host, dns or [cn]):
         issues.append(("medium", "name_mismatch", "Name does not match the certificate"))
-    if category == "Self-signed":
+    if maker:
+        issues.append(("low", "device_made", "Built into the device by its maker"))
+    elif category == "Self-signed":
         issues.append(("medium", "self_signed", "Self-signed: no CA vouches for it"))
     if public and eku and ExtendedKeyUsageOID.CLIENT_AUTH in eku:
         issues.append(("medium", "client_login", "Also used for client login: public CAs stop issuing this by 15 Mar 2027"))
-    if not public and lifetime > 825:
-        issues.append(("low", "long_life", f"Very long lifetime ({lifetime} days)"))
-    if note:
+    if not public and not maker and lifetime > 825:
+        issues.append(("low", "long_life", "No expiry date" if endless else f"Very long lifetime ({lifetime} days)"))
+    if odd:
+        issues.append(("low", "nonstandard", "Certificate breaks the standard format, so its signature was not checked"))
+    if note and not maker:
         issues.append(("low", "chain_incomplete", note[0].upper() + note[1:]))
 
     chain = [{"name": attr(c.subject, NameOID.COMMON_NAME, NameOID.ORGANIZATION_NAME) or "(none)", "key": describe_key(c)[0],
@@ -545,7 +628,7 @@ def analyse(host, port, ders, tls_version, cipher, pq_kex, roots, now=None, old_
     # A public root's own expiry is the browser's concern, so only the CAs below it count.
     below_root = [c for c in ca_path if not (public and c.issuer == c.subject)]
     ca_end = min((c.not_valid_after_utc for c in below_root), default=None)
-    if ca_end and ca_end < max(end, now + dt.timedelta(days=180)):
+    if ca_end and ca_end < now + dt.timedelta(days=365):
         issues.append(("high" if ca_end < now + dt.timedelta(days=30) else "medium", "ca_expiring",
                        f"A CA certificate above it expires on {ca_end.date().isoformat()}"))
 
@@ -575,8 +658,8 @@ def analyse(host, port, ders, tls_version, cipher, pq_kex, roots, now=None, old_
         "lifetime_days": lifetime, "days_left": days_left, "next_max_lifetime": renew_max,
         "key": key_label, "signature": sig_label, "tls": tls_version, "cipher": cipher,
         "pq_key_exchange": pq_kex, "pq_certificate": "Yes" if cert_pq else "No", "pq_ready": pq_ready,
-        "serial": format(leaf.serial_number, "x"), "sha256": leaf.fingerprint(hashes.SHA256()).hex(),
-        "source": "file" if stored else "network", "organization": attr(leaf.subject, NameOID.ORGANIZATION_NAME),
+        "serial": format(leaf.serial_number, "x"), "sha256": hashlib.sha256(ders[0]).hexdigest(),
+        "source": "file" if stored else "network", "device_maker": maker, "organization": attr(leaf.subject, NameOID.ORGANIZATION_NAME),
         "uses": key_uses(eku), "validation": validation_type(leaf), "revocation": revocation_methods(leaf),
         "wildcard": "Yes" if any(n.startswith("*.") for n in dns + [cn]) else "No",
         "chain": chain, "ca_expires": ca_end.date().isoformat() if ca_end else "", "old_tls": old_tls,
@@ -731,7 +814,7 @@ def safe_cell(value):
     return "'" + text if text[:1] in "=+-@\t\r" and not re.fullmatch(r"-?\d+", text) else text
 
 
-CSV_COLUMNS = ["host", "address", "port", "source", "name", "organization", "category", "issuer", "issuing_ca", "validation",
+CSV_COLUMNS = ["host", "address", "port", "source", "name", "organization", "category", "device_maker", "issuer", "issuing_ca", "validation",
                "issued", "expires", "days_left", "lifetime_days", "next_max_lifetime", "key", "signature", "chain", "ca_expires",
                "uses", "wildcard", "revocation", "tls", "old_tls", "pq_ready", "pq_certificate", "pq_key_exchange",
                "ca_pq", "ca_pq_reason", "root", "root_key", "root_expires", "root_pq", "issues",
@@ -780,12 +863,13 @@ def write_html(path, rows, failures, title):
         issues = "".join(f'<li class={i["level"]}>{e(i["text"])}</li>' for i in r["issues"]) or "<li>None</li>"
         extra = f'<small>{e(r["address"])}</small>' if r["address"] and r["address"] != r["host"] else ""
         nxt = f'<small>next one: {r["next_max_lifetime"]} max</small>' if r["next_max_lifetime"] else ""
-        left = f'{r["days_left"]} days left' if r["days_left"] >= 0 else f'{-r["days_left"]} days ago'
+        endless = r["expires"].startswith("9999")
+        left = "" if endless else f'{r["days_left"]} days left' if r["days_left"] >= 0 else f'{-r["days_left"]} days ago'
         return (
             f'<tr data-level={level}><td><strong>{e(place(r))}</strong>{extra}</td>'
-            f'<td>{e(r["name"])}</td><td>{e(r["issuer"])}<small>{e(r["category"])}</small></td>'
-            f'<td data-v="{r["days_left"]}"><span class=nb>{e(r["expires"])}</span><small>{left}</small></td>'
-            f'<td data-v="{r["lifetime_days"]}">{r["lifetime_days"]} days{nxt}</td>'
+            f'<td>{e(r["name"])}</td><td>{e(r["issuer"])}<small>{e("Built into the device" if r["device_maker"] else r["category"])}</small></td>'
+            f'<td data-v="{r["days_left"]}"><span class=nb>{"No expiry date" if endless else e(r["expires"])}</span><small>{left}</small></td>'
+            f'<td data-v="{r["lifetime_days"]}">{"No limit" if endless else str(r["lifetime_days"]) + " days"}{nxt}</td>'
             f'<td>{e(r["key"])}<small>{e(r["signature"])}</small></td>'
             f'<td>{e(r["pq_ready"])}<small>key exchange: {e(r["pq_key_exchange"])}</small><small>CA: {e(r["ca_pq"])}</small></td>'
             f"<td><ul>{issues}</ul></td></tr>")
@@ -836,13 +920,60 @@ const v=r=>r.cells[i].dataset.v??r.cells[i].textContent;[...b.rows].sort((x,y)=>
 
 # --------------------------------------------------------------------- main
 
+def my_netmask(address):
+    """Ask the operating system for the size of the network this address is on. Runs no other program."""
+    want = socket.inet_aton(address)
+    if os.name == "nt":
+        import ctypes
+        table, size = ctypes.create_string_buffer(65536), ctypes.c_ulong(65536)
+        if ctypes.windll.iphlpapi.GetIpAddrTable(table, ctypes.byref(size), 0):
+            return None
+        for i in range(struct.unpack_from("<I", table.raw)[0]):
+            ip, _, mask = struct.unpack_from("<4sI4s", table.raw, 4 + 24 * i)
+            if ip == want:
+                return socket.inet_ntoa(mask)
+        return None
+    import fcntl
+    get_address, get_mask = (0xC0206921, 0xC0206925) if sys.platform == "darwin" else (0x8915, 0x891B)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        for _, name in socket.if_nameindex():
+            ask = struct.pack("16s16x", name.encode()[:15])
+            try:
+                if fcntl.ioctl(s, get_address, ask)[20:24] == want:
+                    return socket.inet_ntoa(fcntl.ioctl(s, get_mask, ask)[20:24])
+            except OSError:
+                pass
+    return None
+
+
 def my_network():
+    """Return (network to suggest, note about a larger network or '')."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("192.0.2.1", 9))  # sends nothing; just picks the local address
-            return str(ipaddress.ip_network(s.getsockname()[0] + "/24", strict=False))
+            address = s.getsockname()[0]
     except OSError:
-        return "192.168.1.0/24"
+        return "192.168.1.0/24", ""
+    around = str(ipaddress.ip_network(address + "/24", strict=False))
+    try:
+        net = ipaddress.ip_network(f"{address}/{my_netmask(address)}", strict=False)
+    except (ValueError, OSError, AttributeError, struct.error):
+        return around, ""
+    if net.prefixlen > 30:
+        return around, ""
+    if net.prefixlen < 22:
+        return around, f"Your network is larger than this ({net}). Type a bigger range if you want more of it."
+    return str(net), ""
+
+
+def open_report(path):
+    """Show the report, but only where there is a screen to show it on."""
+    if os.name != "nt" and sys.platform != "darwin" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return
+    try:
+        webbrowser.open(Path(path).resolve().as_uri())
+    except (webbrowser.Error, OSError, ValueError):
+        pass
 
 
 def main(argv=None):
@@ -856,6 +987,7 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=100, help="connections at once (lower is gentler)")
     ap.add_argument("--no-pq-check", action="store_true", help="skip the post-quantum key exchange test")
     ap.add_argument("--out", default="certificates", help="name for the report files")
+    ap.add_argument("--no-open", action="store_true", help="do not open the report when the scan ends")
     ap.add_argument("--version", action="version", version=VERSION)
     args = ap.parse_args(argv)
 
@@ -867,8 +999,10 @@ def main(argv=None):
         if args.folder and not os.path.isdir(args.folder):
             raise ValueError(f"Not a folder: {args.folder}")
         if not targets and not args.folder:
-            guess = my_network()
-            print("Only scan networks you own or have permission to test.")
+            guess, more = my_network()
+            print("Only scan networks you own or have permission to test. Press Enter to accept the suggestion.")
+            if more:
+                print(more)
             targets = [input(f"Network to scan [{guess}]: ").strip() or guess]
         jobs = expand(targets, parse_ports(args.ports))
     except (ValueError, OSError) as exc:
@@ -909,7 +1043,7 @@ def main(argv=None):
     stamp = dt.datetime.now().strftime("%d %b %Y %H:%M")
     write_csv(args.out + ".csv", rows)
     with open(args.out + ".json", "w", encoding="utf-8") as fh:
-        json.dump({"tool": "certscan", "version": VERSION, "format": 2, "scanned": stamp,
+        json.dump({"tool": "CertRoster", "version": VERSION, "format": 2, "scanned": stamp,
                    "scanned_utc": dt.datetime.now(UTC).isoformat(timespec="seconds"), "certificates": rows, "no_certificate": failures}, fh, indent=2)
     write_html(args.out + ".html", rows, failures, f"Scanned {stamp}: " + ", ".join((targets + ([args.folder] if args.folder else []))[:4])
                + (" and more" if len(targets) > 4 else ""))
@@ -917,12 +1051,14 @@ def main(argv=None):
     clean = lambda s: re.sub(r"[^\x20-\x7e\u00a0-\uffff]", "?", str(s))
     print(f"\n{'WHERE':<32}{'ISSUER':<26}{'EXPIRES':<12}{'LEFT':>6}  {'KEY':<13}{'POST-QUANTUM':<16}CA IS PQ")
     for r in rows[:60]:
-        print(clean(f"{place(r)[:31]:<32}{r['issuer'][:25]:<26}{r['expires']:<12}"
-                    f"{r['days_left']:>6}  {r['key'][:12]:<13}{r['pq_ready']:<16}{r['ca_pq']}"))
+        print(clean(f"{place(r)[:31]:<32}{r['issuer'][:25]:<26}{'No expiry' if r['expires'].startswith('9999') else r['expires']:<12}"
+                    f"{'-' if r['expires'].startswith('9999') else r['days_left']:>6}  {r['key'][:12]:<13}{r['pq_ready']:<16}{r['ca_pq']}"))
     if len(rows) > 60:
         print(f"... and {len(rows) - 60} more in the report")
     print(f"\n{len(rows)} certificates. Open {args.out}.html to see the report ({args.out}.csv opens in Excel).")
     print(f"For a risk score and action plan, load {args.out}.json at {REPORT_SITE} (it is not uploaded).")
+    if sys.stdin.isatty() and sys.stdout.isatty() and not args.no_open:
+        open_report(args.out + ".html")
     return 0
 
 

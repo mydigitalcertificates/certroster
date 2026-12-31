@@ -8,26 +8,33 @@ jobs:
     steps:
       - shell: powershell
         run: |
-          mkdir "$HOME\certscan" -Force
-          cd "$HOME\certscan"
-          Invoke-WebRequest "https://mydigitalcertificates.com/certscan.py" -OutFile certscan.py -UseBasicParsing
+          $ErrorActionPreference = "Stop"
+          mkdir "$HOME\certroster" -Force
+          cd "$HOME\certroster"
+          Invoke-WebRequest "https://mydigitalcertificates.com/certroster.py" -OutFile certroster.py -UseBasicParsing
+          Invoke-WebRequest "https://mydigitalcertificates.com/requirements.txt" -OutFile requirements.txt -UseBasicParsing
+          Get-FileHash certroster.py, requirements.txt
           py -m venv env
-          .\env\Scripts\python -m pip install cryptography certifi
-          Get-FileHash certscan.py -Algorithm SHA256
-          .\env\Scripts\python certscan.py www.example.com
+          .\env\Scripts\python -m pip install --only-binary :all: --require-hashes -r requirements.txt
+          .\env\Scripts\python certroster.py www.example.com
           if (!(Test-Path certificates.html)) { exit 1 }
-          Invoke-WebRequest "https://github.com/mydigitalcertificates/certscan/releases/latest/download/certscan.py" -OutFile github.py -UseBasicParsing
-          if ((Get-FileHash github.py).Hash -ne (Get-FileHash certscan.py).Hash) { exit 1 }
+          foreach ($f in "certroster.py", "requirements.txt") {
+            Invoke-WebRequest "https://github.com/mydigitalcertificates/certroster/releases/latest/download/$f" -OutFile github.tmp -UseBasicParsing
+            if ((Get-FileHash github.tmp).Hash -ne (Get-FileHash $f).Hash) { exit 1 }
+          }
   mac-linux:
     strategy: { matrix: { os: [macos-latest, ubuntu-latest] } }
     runs-on: ${{ matrix.os }}
     steps:
       - run: |
-          mkdir -p ~/certscan && cd ~/certscan
-          curl -fsSO https://mydigitalcertificates.com/certscan.py
+          mkdir -p ~/certroster && cd ~/certroster
+          curl -fsSO https://mydigitalcertificates.com/certroster.py -O https://mydigitalcertificates.com/requirements.txt
+          shasum -a 256 certroster.py requirements.txt
           python3 -m venv env
-          ./env/bin/pip install cryptography certifi
-          ./env/bin/python certscan.py www.example.com
+          ./env/bin/pip install --only-binary :all: --require-hashes -r requirements.txt
+          ./env/bin/python certroster.py www.example.com
           test -s certificates.html
-          curl -fsSL -o github.py https://github.com/mydigitalcertificates/certscan/releases/latest/download/certscan.py
-          cmp github.py certscan.py
+          for f in certroster.py requirements.txt; do
+            curl -fsSL -o github.tmp "https://github.com/mydigitalcertificates/certroster/releases/latest/download/$f"
+            cmp github.tmp "$f"
+          done

@@ -1,2 +1,3 @@
 * text=auto
-certscan.py text eol=lf
+certroster.py text eol=lf
+requirements.txt text eol=lf

@@ -1,50 +1,58 @@
-# certscan
+# CertRoster
 
-Find every TLS certificate on a network. certscan reports who issued each one, how long it lasts, when it expires, what key it uses, and whether it is ready for post-quantum cryptography.
+Find every TLS certificate on a network. CertRoster reports who issued each one, how long it lasts, when it expires, what key it uses, and whether it is ready for post-quantum cryptography.
 
-It connects, reads the certificate and disconnects. It never logs in, changes nothing and sends nothing anywhere except the systems you scan and your own name server.
+It connects, reads the certificate and disconnects. It never logs in or changes anything. It sends nothing anywhere except the systems you scan and your own name server.
+
+> **The only official copies are here and at [mydigitalcertificates.com](https://mydigitalcertificates.com).** There is no PyPI package, .exe or installer. [Check your copy](#check-that-your-copy-is-genuine) before you run it. Versions up to 1.2 were called certscan.
 
 ## Run it
 
-Needs Python 3.10 or later. **New to Python? Follow the [step-by-step instructions](https://mydigitalcertificates.com/how-to-run-certscan)** for Windows, Mac and Linux.
+Needs Python 3.10 or later. **New to Python? Follow the [step-by-step instructions](https://mydigitalcertificates.com/how-to-run-certroster)** for Windows, Mac and Linux.
 
 Windows, in PowerShell:
 
 ```
-mkdir "$HOME\certscan" -Force
-cd "$HOME\certscan"
-Invoke-WebRequest "https://github.com/mydigitalcertificates/certscan/releases/latest/download/certscan.py" -OutFile certscan.py -UseBasicParsing
+mkdir "$HOME\certroster" -Force
+cd "$HOME\certroster"
+Invoke-WebRequest "https://github.com/mydigitalcertificates/certroster/releases/latest/download/certroster.py" -OutFile certroster.py -UseBasicParsing
+Invoke-WebRequest "https://github.com/mydigitalcertificates/certroster/releases/latest/download/requirements.txt" -OutFile requirements.txt -UseBasicParsing
+Get-FileHash certroster.py, requirements.txt
 py -m venv env
-.\env\Scripts\python -m pip install cryptography certifi
-.\env\Scripts\python certscan.py
+.\env\Scripts\python -m pip install --only-binary :all: --require-hashes -r requirements.txt
+.\env\Scripts\python certroster.py
 ```
 
 Mac or Linux:
 
 ```
-mkdir -p ~/certscan && cd ~/certscan
-curl -fsSLO https://github.com/mydigitalcertificates/certscan/releases/latest/download/certscan.py
+mkdir -p ~/certroster && cd ~/certroster
+curl -fsSL -O https://github.com/mydigitalcertificates/certroster/releases/latest/download/certroster.py -O https://github.com/mydigitalcertificates/certroster/releases/latest/download/requirements.txt
+shasum -a 256 certroster.py requirements.txt
 python3 -m venv env
-./env/bin/pip install cryptography certifi
-./env/bin/python certscan.py
+./env/bin/pip install --only-binary :all: --require-hashes -r requirements.txt
+./env/bin/python certroster.py
 ```
 
-With no address, it suggests the 254 addresses around your computer and asks you to confirm. Or name what to scan:
+The fingerprint line shows what you downloaded. Compare it with the [release page](../../releases/latest) before the last line.
+
+With no address, it suggests your own network and asks you to confirm. Or name what to scan:
 
 ```
-python certscan.py 192.168.1.0/24
-python certscan.py 10.0.0.0/24 www.example.com mail.example.com:993
-python certscan.py --file targets.txt --ports 443,8443,3389
-python certscan.py --folder /etc/ssl
+python certroster.py 192.168.1.0/24
+python certroster.py 10.0.0.0/24 www.example.com mail.example.com:993
+python certroster.py --file targets.txt --ports 443,8443,3389
+python certroster.py --folder /etc/ssl
 ```
 
-It writes `certificates.html`, `certificates.csv` and `certificates.json`. Load the JSON file at [mydigitalcertificates.com](https://mydigitalcertificates.com/#score) for a risk score, a list of fixes and an Excel workbook. The file is read in your browser and is not uploaded.
+It writes `certificates.html`, `certificates.csv` and `certificates.json`, and opens the first one. Add `--no-open` to stop that. Load the JSON file at [mydigitalcertificates.com](https://mydigitalcertificates.com/#score) for a risk score, a list of fixes and an Excel workbook. The file is read in your browser and is not uploaded.
 
 **Scan only networks you own or have written permission to test.** Tell your security team first, because a scan can set off alerts.
 
 ## What it checks
 
 - Issuer: public CA, private CA or self-signed
+- Certificates that came built into a device, such as a camera or printer, listed apart from the ones you manage
 - Expiry, total lifetime and the longest a replacement can last under the 200, 100 and 47-day limits
 - Key type and size, weak keys, and keys shared between systems
 - CA certificates with P-256 keys, which browsers plan to stop trusting on March 15, 2027
@@ -54,19 +62,23 @@ It writes `certificates.html`, `certificates.csv` and `certificates.json`. Load 
 
 ## Check that your copy is genuine
 
-Compare the SHA-256 of your copy with the one on the [release page](../../releases). Version 1.2:
+Compare the SHA-256 of `certroster.py` and `requirements.txt` with the [release page](../../releases/latest).
+
+- Windows: `Get-FileHash certroster.py, requirements.txt`
+- Mac: `shasum -a 256 certroster.py requirements.txt`
+- Linux: `sha256sum certroster.py requirements.txt`
+
+For stronger proof, GitHub's own tool checks the signed record that the file was built here:
 
 ```
-9e56f3bf3acb64962dfea9df20dc59c0d38e055ad48d4cd42d7efb0024cdcc43
+gh attestation verify certroster.py --repo mydigitalcertificates/certroster
 ```
 
-Windows: `Get-FileHash certscan.py -Algorithm SHA256`. Mac: `shasum -a 256 certscan.py`. Linux: `sha256sum certscan.py`.
-
-A daily job here compares the copy on mydigitalcertificates.com with the release.
+[How the files are protected](SECURITY.md).
 
 ## If security software blocks it
 
-EDR tools may stop this script or raise an alert. That is reasonable: a new Python script that connects to thousands of ports looks like an attacker mapping a network. Do not turn the protection off or work around it. Tell your security team first, and ask for an exception limited to one computer, this script and a set time. Do not ask for a general exception for Python. [More detail, and a note you can send them](https://mydigitalcertificates.com/how-to-run-certscan#blocked).
+EDR tools may stop this script or raise an alert. That is reasonable: a new Python script that connects to thousands of ports looks like an attacker mapping a network. Do not turn the protection off or work around it. Tell your security team first, and ask for an exception limited to one computer, this script and a set time. Do not ask for a general exception for Python. [More detail, and a note you can send them](https://mydigitalcertificates.com/how-to-run-certroster#blocked).
 
 ## Limits
 
